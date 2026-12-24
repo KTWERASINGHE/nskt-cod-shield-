@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="si">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NSKT COD Shield</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --muted: #94a3b8;
+      --text: #f8fafc;
+      --accent: #10b981;
+      --accent-hover: #059669;
+      --danger: #ef4444;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; }
+    .wrap { max-width: 900px; margin: 0 auto; display: grid; gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    h1, h2, h3 { margin: 0 0 10px; }
+    .sub { color: var(--muted); font-size: 0.9rem; margin: 0; }
+    .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 10px; }
+    input, select, button {
+      width: 100%; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: #0f172a; color: var(--text);
+    }
+    button { background: var(--accent); color: #052e16; font-weight: 700; cursor: pointer; border: none; }
+    button:hover { background: var(--accent-hover); }
+    button.secondary { background: #334155; color: var(--text); }
+    .status { margin-top: 10px; font-size: 0.9rem; min-height: 20px; }
+    .ok { color: #34d399; }
+    .err { color: #f87171; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; background: #064e3b; color: #6ee7b7; }
+    .item { border-top: 1px solid var(--border); padding: 10px 0; font-size: 0.92rem; }
+    .flex { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card flex">
+      <div>
+        <h1>NSKT COD Shield</h1>
+        <p class="sub">Sri Lanka COD Return Verification &amp; Seller Log</p>
+      </div>
+      <span id="sessionBadge" class="badge">Guest Mode</span>
+    </div>
+
+    <div class="card" id="authCard">
+      <h2>Seller Login / Register</h2>
+      <div class="row">
+        <input id="sellerPhone" type="tel" placeholder="Phone (e.g. 0771234567)" />
+        <input id="sellerShop" type="text" placeholder="Shop Name (for register)" />
+        <input id="sellerPass" type="password" placeholder="Password" />
+      </div>
+      <div class="row">
+        <button id="btnLogin" type="button">Login</button>
+        <button id="btnRegister" type="button" class="secondary">Register Seller</button>
+        <button id="btnLogout" type="button" class="secondary" style="display:none;">Logout</button>
+      </div>
+      <div id="authStatus" class="status"></div>
+    </div>
+
+    <div class="card">
+      <h2>Check Customer COD Return History</h2>
+      <div class="row">
+        <input id="searchPhone" type="tel" placeholder="Enter customer phone to verify" />
+        <button id="btnSearch" type="button">Verify Number</button>
+      </div>
+      <div id="searchResult" class="status"></div>
+    </div>
+
+    <div class="card">
+      <h2>Log New COD Return</h2>
+      <div class="row">
+        <input id="retPhone" type="tel" placeholder="Customer Phone" />
+        <input id="retBill" type="text" placeholder="Waybill / Bill No" />
+        <input id="retAmount" type="number" placeholder="COD Amount (LKR)" />
+        <input id="retReason" type="text" placeholder="Return Reason" />
+      </div>
+      <div class="row">
+        <button id="btnAddReturn" type="button">Save Return Record</button>
+      </div>
+      <div id="retStatus" class="status"></div>
+    </div>
+
+    <div class="card">
+      <div class="flex">
+        <h2>Recent COD Returns</h2>
+        <button id="btnRefresh" type="button" class="secondary" style="width:auto;">Refresh</button>
+      </div>
+      <div id="returnsList"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js/+esm';
+
+    const SUPABASE_URL = 'https://ztbxpijaohzapnzrovbz.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_ziajV3Yz7ogs7qK3n6AAYg_KLR1RHgK';
+    const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    const STORAGE_KEY = 'nskt_cod_seller';
+    let currentSeller = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+
+    const el = (id) => document.getElementById(id);
+    const normalizePhone = (p) => (p || '').replace(/\D/g, '');
+
+    async function hashPassword(text) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+      return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function updateSessionUI() {
+      const badge = el('sessionBadge');
+      const logoutBtn = el('btnLogout');
+      if (currentSeller) {
+        badge.textContent = `Logged in: ${currentSeller.shop_name || currentSeller.phone}`;
+        logoutBtn.style.display = 'block';
+      } else {
+        badge.textContent = 'Guest Mode';
+        logoutBtn.style.display = 'none';
+      }
+    }
+
+    function setMsg(id, msg, ok = true) {
+      const node = el(id);
+      node.textContent = msg;
+      node.className = `status ${ok ? 'ok' : 'err'}`;
+    }
+
+    el('btnRegister').addEventListener('click', async () => {
+      const phone = normalizePhone(el('sellerPhone').value);
+      const shop_name = el('sellerShop').value.trim();
+      const pass = el('sellerPass').value;
+      if (!phone || !pass) return setMsg('authStatus', 'Phone සහ Password අවශ්‍යයි.', false);
+
+      const password_hash = await hashPassword(pass);
+      const { data, error } = await supabase
+        .from('sellers')
+        .insert([{ phone, shop_name: shop_name || 'NSKT Seller', password_hash }])
+        .select('id, phone, shop_name')
+        .single();
+
+      if (error) return setMsg('authStatus', `Register error: ${error.message}`, false);
+      currentSeller = data;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      updateSessionUI();
+      setMsg('authStatus', 'Seller account එක සාර්ථකව register වුණා.');
+    });
+
+    el('btnLogin').addEventListener('click', async () => {
+      const phone = normalizePhone(el('sellerPhone').value);
+      const pass = el('sellerPass').value;
+      if (!phone || !pass) return setMsg('authStatus', 'Phone සහ Password ඇතුළත් කරන්න.', false);
+
+      const password_hash = await hashPassword(pass);
+      const { data, error } = await supabase
+        .from('sellers')
+        .select('id, phone, shop_name')
+        .eq('phone', phone)
+        .eq('password_hash', password_hash)
+        .maybeSingle();
+
+      if (error) return setMsg('authStatus', `Login error: ${error.message}`, false);
+      if (!data) return setMsg('authStatus', 'Phone හෝ Password වැරදියි.', false);
+
+      currentSeller = data;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      updateSessionUI();
+      setMsg('authStatus', 'Login සාර්ථකයි.');
+    });
+
+    el('btnLogout').addEventListener('click', () => {
+      currentSeller = null;
+      localStorage.removeItem(STORAGE_KEY);
+      updateSessionUI();
+      setMsg('authStatus', 'Logged out.');
+    });
+
+    el('btnSearch').addEventListener('click', async () => {
+      const phone = normalizePhone(el('searchPhone').value);
+      if (!phone) return setMsg('searchResult', 'Customer phone number එකක් දෙන්න.', false);
+
+      const { data, error } = await supabase
+        .from('cod_returns')
+        .select('bill_no, cod_amount, reason, created_at')
+        .eq('phone', phone)
+        .order('created_at', { ascending: false });
+
+      if (error) return setMsg('searchResult', `Error: ${error.message}`, false);
+      const count = data?.length || 0;
+      if (count === 0) {
+        setMsg('searchResult', `✅ ${phone} සඳහා COD return වාර්තා හමු නොවුණි.`, true);
+      } else {
+        setMsg('searchResult', `⚠️ අවධානය: ${phone} සඳහා Return වාර්තා ${count}ක් හමු වුණා.`, false);
+      }
+    });
+
+    el('btnAddReturn').addEventListener('click', async () => {
+      const phone = normalizePhone(el('retPhone').value);
+      const bill_no = el('retBill').value.trim();
+      const cod_amount = Number(el('retAmount').value || 0);
+      const reason = el('retReason').value.trim();
+      if (!phone) return setMsg('retStatus', 'Customer phone number එක අවශ්‍යයි.', false);
+
+      const { error } = await supabase.from('cod_returns').insert([{
+        phone,
+        bill_no: bill_no || null,
+        cod_amount: cod_amount || null,
+        reason: reason || null,
+        seller_phone: currentSeller?.phone || null
+      }]);
+
+      if (error) return setMsg('retStatus', `Save error: ${error.message}`, false);
+      el('retPhone').value = '';
+      el('retBill').value = '';
+      el('retAmount').value = '';
+      el('retReason').value = '';
+      setMsg('retStatus', 'Return record එක cloud එකේ save වුණා.');
+      loadRecentReturns();
+    });
+
+    async function loadRecentReturns() {
+      const { data, error } = await supabase
+        .from('cod_returns')
+        .select('phone, bill_no, cod_amount, reason, created_at')
+        .order('created_at', { ascending: false })
+        .limit(20);
+
+      const list = el('returnsList');
+      if (error) {
+        list.innerHTML = `<p class="err">Load error: ${error.message}</p>`;
+        return;
+      }
+      if (!data?.length) {
+        list.innerHTML = '<p class="sub">තවම records නැහැ.</p>';
+        return;
+      }
+      list.innerHTML = data.map((r) => `
+        <div class="item">
+          <strong>${r.phone}</strong> — Bill: ${r.bill_no || '-'} | LKR ${r.cod_amount ?? 0}
+          <div class="sub">${r.reason || 'No reason'} • ${new Date(r.created_at).toLocaleString()}</div>
+        </div>
+      `).join('');
+    }
+
+    el('btnRefresh').addEventListener('click', loadRecentReturns);
+    updateSessionUI();
+    loadRecentReturns();
+  </script>
+</body>
+</html>
